@@ -1,0 +1,102 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>IRON SIGHT — Field Ops V5</title>
+<style>
+*{box-sizing:border-box}html,body{margin:0;width:100%;height:100%;overflow:hidden;background:#080d12;color:#eaf2f7;font-family:system-ui,Segoe UI,Arial}
+#wrap{position:relative;width:100vw;height:100vh;background:#101820}canvas{display:block;width:100%;height:100%;image-rendering:auto}
+#hud{position:absolute;inset:0;pointer-events:none;text-shadow:0 2px 4px #000}
+.top{position:absolute;top:14px;left:16px;right:16px;display:flex;justify-content:space-between;gap:10px;align-items:flex-start}
+.panel{background:linear-gradient(135deg,#101b25dd,#071018dd);border:1px solid #54708088;border-radius:9px;padding:9px 13px;box-shadow:0 4px 18px #0008}
+.brand{font-weight:900;letter-spacing:2px;color:#f1b84b}.small{font-size:12px;color:#b9c8d0}
+#stats{font-weight:700;font-size:14px;line-height:1.65}
+#bottom{position:absolute;bottom:14px;left:14px;right:14px;display:flex;justify-content:space-between;align-items:end}
+#health{font-size:21px;font-weight:900;color:#72e09a}#ammo{font-size:23px;font-weight:900;text-align:right}
+#hint{position:absolute;top:50%;left:50%;transform:translate(-50%,-50%);font-size:12px;letter-spacing:1px;color:#fff9;text-align:center}
+#cross{position:absolute;left:50%;top:50%;width:22px;height:22px;transform:translate(-50%,-50%)}
+#cross:before,#cross:after{content:"";position:absolute;background:#fff;box-shadow:0 0 4px #000}
+#cross:before{width:2px;height:18px;left:10px;top:2px}#cross:after{height:2px;width:18px;left:2px;top:10px}
+#overlay{position:absolute;inset:0;display:grid;place-items:center;background:radial-gradient(ellipse,#0b1822d9,#03070bf2);pointer-events:auto}
+.card{width:min(520px,92vw);padding:28px;background:#101c27;border:1px solid #648092;border-radius:16px;box-shadow:0 18px 70px #000b;text-align:center}
+h1{margin:0 0 4px;font-size:34px;letter-spacing:4px;color:#f3b84e}button{border:0;border-radius:8px;background:#e3a83e;color:#111;font-weight:900;padding:13px 24px;font-size:15px;cursor:pointer;margin-top:15px}
+#msg{font-size:13px;color:#c6d2da;line-height:1.55}kbd{background:#263947;border:1px solid #526776;border-radius:4px;padding:2px 5px}
+#toast{position:absolute;top:22%;left:50%;transform:translateX(-50%);font-weight:900;color:#ffd36b;font-size:20px;opacity:0;transition:opacity .15s}
+</style></head><body><div id="wrap"><canvas id="game"></canvas>
+<div id="hud"><div class="top"><div class="panel"><div class="brand">IRON SIGHT <span class="small">/ FIELD OPS V5</span></div><div class="small">TACTICAL SIMULATION</div></div><div class="panel" id="stats">WAVE 1<br>SCORE 0000<br>ENEMIES 0</div></div>
+<div id="cross"></div><div id="toast"></div><div id="bottom"><div class="panel"><div id="health">♥ 100</div><div class="small">HEALTH</div></div><div class="panel"><div id="ammo">12 / 48</div><div class="small" id="weapon">SIDEARM</div></div></div><div id="hint">CLICK TO LOCK MOUSE</div></div>
+<div id="overlay"><div class="card"><h1>IRON SIGHT</h1><div class="brand">FIELD OPS — V5</div><p id="msg">A sharper, brighter pseudo-3D combat zone with textured walls, depth shading, improved enemy silhouettes, muzzle flash, and a tactical minimap.</p><p class="small">WASD move · Mouse aim · Click fire · R reload · 1/2/3 weapon · Shift sprint · G grenade · Esc pause</p><button id="start">DEPLOY</button></div></div>
+</div>
+<script>
+(()=>{
+const canvas=document.getElementById('game'),ctx=canvas.getContext('2d');
+let W=960,H=540,playing=false,paused=false,dead=false,last=0,score=0,wave=1,health=100,ammo=12,reserve=48,weapon=0,reloading=0,flash=0,damage=0,grenades=3,toastT=0;
+const weapons=[{name:'SIDEARM',mag:12,rate:.24,damage:34,spread:.025},{name:'ASSAULT RIFLE',mag:30,rate:.105,damage:19,spread:.045},{name:'SHOTGUN',mag:6,rate:.55,damage:13,spread:.16}];
+let map=[],player={x:2.5,y:2.5,a:0},enemies=[],keys={},zbuf=[],lastShot=0,mouseLocked=false;
+const size=24;
+function resize(){const d=Math.min(devicePixelRatio||1,1.5);W=Math.floor(innerWidth*d);H=Math.floor(innerHeight*d);canvas.width=W;canvas.height=H}
+addEventListener('resize',resize);resize();
+function buildMap(){map=Array.from({length:size},(_,y)=>Array.from({length:size},(_,x)=>(x===0||y===0||x===size-1||y===size-1)?1:0));
+for(let y=3;y<21;y++)if(y!==7&&y!==8&&y!==15)map[y][7]=1;
+for(let x=9;x<21;x++)if(x!==14&&x!==15)map[10][x]=1;
+for(let y=3;y<9;y++)map[y][17]=1;
+for(let x=3;x<6;x++)map[17][x]=1;
+}
+function wall(x,y){let ix=Math.floor(x),iy=Math.floor(y);return ix<0||iy<0||ix>=size||iy>=size?1:map[iy][ix]}
+function clearLine(x1,y1,x2,y2){let n=30;for(let i=1;i<n;i++){let t=i/n;if(wall(x1+(x2-x1)*t,y1+(y2-y1)*t))return false}return true}
+function spawn(){let p;for(let tries=0;tries<100;tries++){let x=2+Math.random()*19,y=2+Math.random()*19;if(!wall(x,y)&&Math.hypot(x-player.x,y-player.y)>6){p={x,y,hp:55+wave*7,speed:.7+Math.random()*.35,kind:Math.random()<.23?'scout':'guard',hit:0,attack:0};break}}if(p)enemies.push(p)}
+function newWave(){for(let i=0;i<3+wave*2;i++)spawn();say('WAVE '+wave+' INCOMING')}
+function say(s){let t=document.getElementById('toast');t.textContent=s;t.style.opacity=1;toastT=1.4}
+function start(){buildMap();player={x:2.5,y:2.5,a:.15};enemies=[];score=0;wave=1;health=100;ammo=12;reserve=48;weapon=0;grenades=3;newWave();playing=true;paused=false;dead=false;document.getElementById('overlay').style.display='none';canvas.requestPointerLock?.()}
+document.getElementById('start').onclick=start;
+document.addEventListener('pointerlockchange',()=>mouseLocked=document.pointerLockElement===canvas);
+canvas.addEventListener('click',()=>{if(playing&&!paused&&!dead){if(!mouseLocked)canvas.requestPointerLock?.();else shoot()}});
+addEventListener('mousemove',e=>{if(mouseLocked&&playing&&!paused)player.a+=e.movementX*.0024});
+addEventListener('keydown',e=>{keys[e.code]=true;if(e.code==='Escape'&&playing){paused=!paused;document.getElementById('overlay').style.display=paused?'grid':'none';document.getElementById('msg').textContent=paused?'Paused. Press DEPLOY to resume.':'A sharper, brighter pseudo-3D combat zone.';document.getElementById('start').textContent=paused?'RESUME':'DEPLOY';document.exitPointerLock?.()}
+if(e.code==='KeyR')reload();if(e.code==='Digit1')switchW(0);if(e.code==='Digit2')switchW(1);if(e.code==='Digit3')switchW(2);if(e.code==='KeyG')throwGrenade()});
+addEventListener('keyup',e=>keys[e.code]=false);
+function switchW(i){weapon=i;ammo=[12,30,6][i];reserve=[48,120,24][i];updateHud();say(weapons[i].name)}
+function reload(){if(reloading||ammo===weapons[weapon].mag||reserve<=0)return;reloading=1.05;say('RELOADING')}
+function shoot(){let t=performance.now()/1000,w=weapons[weapon];if(t-lastShot<w.rate||reloading||ammo<=0){if(ammo<=0)reload();return}lastShot=t;ammo--;flash=.09;
+let target=null,best=.12+w.spread;for(const e of enemies){let dx=e.x-player.x,dy=e.y-player.y,dist=Math.hypot(dx,dy),ang=Math.atan2(dy,dx)-player.a;ang=Math.atan2(Math.sin(ang),Math.cos(ang));if(Math.abs(ang)<best&&dist<12&&clearLine(player.x,player.y,e.x,e.y)){best=Math.abs(ang);target=e}}
+if(target){target.hp-=w.damage*(weapon===2?1.6:1);target.hit=.12;if(target.hp<=0){enemies.splice(enemies.indexOf(target),1);score+=100;say('+100 ELIMINATION')}}updateHud()}
+function throwGrenade(){if(grenades<=0)return;grenades--;let hit=0;for(let i=enemies.length-1;i>=0;i--){let e=enemies[i];if(Math.hypot(e.x-player.x,e.y-player.y)<4&&clearLine(player.x,player.y,e.x,e.y)){e.hp-=95;if(e.hp<=0){enemies.splice(i,1);score+=100;hit++}}}say('GRENADE — '+hit+' HIT');updateHud()}
+function updateHud(){document.getElementById('health').textContent='♥ '+Math.max(0,Math.ceil(health));document.getElementById('ammo').textContent=ammo+' / '+reserve+'  ·  G '+grenades;document.getElementById('weapon').textContent=weapons[weapon].name;document.getElementById('stats').innerHTML='WAVE '+wave+'<br>SCORE '+String(score).padStart(4,'0')+'<br>ENEMIES '+enemies.length}
+function update(dt){if(!playing||paused||dead)return;let sp=(keys.ShiftLeft?4.1:2.7)*dt,dx=0,dy=0;if(keys.KeyW){dx+=Math.cos(player.a)*sp;dy+=Math.sin(player.a)*sp}if(keys.KeyS){dx-=Math.cos(player.a)*sp;dy-=Math.sin(player.a)*sp}if(keys.KeyA){dx+=Math.cos(player.a-Math.PI/2)*sp;dy+=Math.sin(player.a-Math.PI/2)*sp}if(keys.KeyD){dx+=Math.cos(player.a+Math.PI/2)*sp;dy+=Math.sin(player.a+Math.PI/2)*sp}
+if(!wall(player.x+dx,player.y))player.x+=dx;if(!wall(player.x,player.y+dy))player.y+=dy;
+if(reloading){reloading-=dt;if(reloading<=0){let need=weapons[weapon].mag-ammo,n=Math.min(need,reserve);ammo+=n;reserve-=n}}
+flash=Math.max(0,flash-dt);damage=Math.max(0,damage-dt);if(toastT>0){toastT-=dt;if(toastT<=0)document.getElementById('toast').style.opacity=0}
+for(const e of enemies){let dx=player.x-e.x,dy=player.y-e.y,d=Math.hypot(dx,dy);e.hit=Math.max(0,e.hit-dt);e.attack-=dt;if(d>1.1){let vx=dx/d*e.speed*dt,vy=dy/d*e.speed*dt;if(!wall(e.x+vx,e.y))e.x+=vx;if(!wall(e.x,e.y+vy))e.y+=vy}else if(e.attack<=0){health-=e.kind==='scout'?7:10;e.attack=1.1;damage=.18}}
+if(health<=0){health=0;dead=true;document.exitPointerLock?.();document.getElementById('overlay').style.display='grid';document.getElementById('msg').textContent='Mission failed. Final score: '+score+'. Deploy to try again.';document.getElementById('start').textContent='REDEPLOY'}
+if(enemies.length===0){wave++;newWave()}updateHud()}
+function render(){ctx.clearRect(0,0,W,H);let horizon=H*.49;
+let sky=ctx.createLinearGradient(0,0,0,horizon);sky.addColorStop(0,'#172c3b');sky.addColorStop(1,'#63717a');ctx.fillStyle=sky;ctx.fillRect(0,0,W,horizon);
+let floor=ctx.createLinearGradient(0,horizon,0,H);floor.addColorStop(0,'#4a4c48');floor.addColorStop(1,'#111719');ctx.fillStyle=floor;ctx.fillRect(0,horizon,W,H-horizon);
+for(let y=horizon;y<H;y+=Math.max(2,(y-horizon)*.08)){ctx.strokeStyle='rgba(210,220,210,'+(0.09*(y-horizon)/H)+')';ctx.beginPath();ctx.moveTo(0,y);ctx.lineTo(W,y);ctx.stroke()}
+zbuf.length=W;let fov=Math.PI/3;
+for(let x=0;x<W;x+=2){let a=player.a+Math.atan((2*x/W-1)*Math.tan(fov/2));let sin=Math.sin(a),cos=Math.cos(a),dist=0,hit=0,side=0,tx=0;
+let rx=player.x,ry=player.y;for(let d=0;d<22;d+=.025){rx=player.x+cos*d;ry=player.y+sin*d;if(wall(rx,ry)){dist=d;hit=wall(rx,ry);side=(Math.abs((rx-Math.floor(rx))-.5)>Math.abs((ry-Math.floor(ry))-.5))?0:1;tx=side?rx-Math.floor(rx):ry-Math.floor(ry);break}}
+dist*=Math.cos(a-player.a);zbuf[x]=dist;let h=Math.min(H*1.5,H/(dist+.001)*.8),top=horizon-h/2;
+let shade=Math.max(.24,1-dist/18)*(side?.72:1);let stripe=(Math.floor(tx*12)%2===0)?.88:1.06;
+let r= Math.floor(100*shade*stripe),g=Math.floor(119*shade*stripe),b=Math.floor(126*shade*stripe);
+ctx.fillStyle=`rgb(${r},${g},${b})`;ctx.fillRect(x,top,2,h);
+ctx.fillStyle=`rgba(20,30,34,${.16+dist/45})`;ctx.fillRect(x,top,1,h);
+ctx.fillStyle='rgba(225,190,125,.10)';ctx.fillRect(x,top,2,Math.max(2,h*.025));
+}
+let sorted=[...enemies].sort((a,b)=>Math.hypot(b.x-player.x,b.y-player.y)-Math.hypot(a.x-player.x,a.y-player.y));
+for(const e of sorted){let dx=e.x-player.x,dy=e.y-player.y,d=Math.hypot(dx,dy),ang=Math.atan2(dy,dx)-player.a;ang=Math.atan2(Math.sin(ang),Math.cos(ang));if(Math.abs(ang)>fov*.8||d<.1)continue;let sx=W/2+Math.tan(ang)/(Math.tan(fov/2))*W/2,eh=Math.min(H*.8,H/d*.58),ey=horizon-eh*.47;let col=Math.floor(sx);if(col<0||col>=W||d>zbuf[Math.max(0,Math.min(W-1,col))]+.3)continue;
+let shade=Math.max(.35,1-d/18),w=eh*.43;ctx.save();ctx.translate(sx,ey);ctx.scale(shade,shade);
+ctx.fillStyle=e.hit?'#fff':'#17232b';ctx.fillRect(-w*.45,eh*.2,w*.9,eh*.58);
+ctx.fillStyle=e.kind==='scout'?'#d2a35b':'#607c68';ctx.fillRect(-w*.38,0,w*.76,eh*.38);
+ctx.fillStyle='#d6b18a';ctx.beginPath();ctx.arc(0,-eh*.05,w*.22,0,Math.PI*2);ctx.fill();
+ctx.fillStyle='#111';ctx.fillRect(-w*.16,-eh*.08,w*.32,eh*.035);
+ctx.fillStyle='#293943';ctx.fillRect(-w*.65,eh*.24,w*.2,eh*.34);ctx.fillRect(w*.45,eh*.24,w*.2,eh*.34);
+ctx.fillStyle='#10171c';ctx.fillRect(-w*.32,eh*.75,w*.25,eh*.25);ctx.fillRect(w*.08,eh*.75,w*.25,eh*.25);
+ctx.fillStyle='#1b2023';ctx.fillRect(w*.28,eh*.25,w*.58,eh*.07);
+ctx.restore();if(e.hit){ctx.fillStyle='#f66';ctx.fillRect(sx-10,ey-eh*.1,20,3)}}
+drawWeapon();drawMinimap();if(damage>0){ctx.fillStyle='rgba(190,20,20,'+damage*.55+')';ctx.fillRect(0,0,W,H)}}
+function drawWeapon(){let bob=Math.sin(performance.now()*.006)*5;let x=W*.69,y=H*.78+bob;ctx.save();ctx.translate(x,y);ctx.fillStyle='#151b20';ctx.beginPath();ctx.moveTo(0,0);ctx.lineTo(W*.17,-H*.02);ctx.lineTo(W*.21,H*.19);ctx.lineTo(-W*.02,H*.2);ctx.fill();ctx.fillStyle='#3a454b';ctx.fillRect(W*.045,-H*.12,W*.12,H*.1);ctx.fillStyle='#69747a';ctx.fillRect(W*.07,-H*.135,W*.065,H*.025);ctx.fillStyle='#222a30';ctx.fillRect(W*.09,-H*.02,W*.055,H*.12);ctx.fillStyle='#9a7950';ctx.fillRect(W*.04,H*.1,W*.045,H*.1);if(flash>0){ctx.fillStyle='#ffe6a1';ctx.beginPath();ctx.moveTo(W*.16,-H*.12);ctx.lineTo(W*.25,-H*.2);ctx.lineTo(W*.22,-H*.1);ctx.lineTo(W*.29,-H*.03);ctx.lineTo(W*.15,-H*.05);ctx.fill()}ctx.restore()}
+function drawMinimap(){let s=Math.max(3,Math.min(6,W/180)),ox=18,oy=H-18-size*s;ctx.fillStyle='#071019bb';ctx.fillRect(ox-5,oy-5,size*s+10,size*s+10);for(let y=0;y<size;y++)for(let x=0;x<size;x++){ctx.fillStyle=map[y][x]?'#81919a':'#26343b';ctx.fillRect(ox+x*s,oy+y*s,s-1,s-1)}for(const e of enemies){ctx.fillStyle='#e45d50';ctx.fillRect(ox+e.x*s-1,oy+e.y*s-1,3,3)}ctx.fillStyle='#f4c15d';ctx.beginPath();ctx.arc(ox+player.x*s,oy+player.y*s,3,0,7);ctx.fill()}
+function loop(t){let dt=Math.min(.04,(t-last)/1000||0);last=t;update(dt);render();requestAnimationFrame(loop)}requestAnimationFrame(loop);updateHud();
+})();
+</script></body></html>
